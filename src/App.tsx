@@ -1,5 +1,9 @@
 import { useAuth } from "react-oidc-context";
 import { useState, useEffect, useCallback } from "react";
+import { API_BASE_URL } from "./config";
+import { s } from "./theme";
+import SimularCompra from "./pages/SimularCompra";
+import LogsCompras from "./pages/LogsCompras";
 
 interface Book {
   id: string;
@@ -9,9 +13,30 @@ interface Book {
   availableCopies: number;
 }
 
-const API_URL =
-  (import.meta.env.VITE_API_URL as string) ??
-  "https://7vndo5ubd6.execute-api.us-east-1.amazonaws.com";
+type View = "catalogo" | "agregar" | "simular-compra" | "logs-compras";
+
+const VIEW_PATHS: Record<View, string> = {
+  catalogo: "/",
+  agregar: "/agregar",
+  "simular-compra": "/simular-compra",
+  "logs-compras": "/logs-compras",
+};
+
+const VIEW_TITLES: Record<View, string> = {
+  catalogo: "Catálogo de Libros",
+  agregar: "Nuevo Libro",
+  "simular-compra": "Simular Compra",
+  "logs-compras": "Logs DynamoDB",
+};
+
+function viewFromPath(pathname: string): View {
+  if (pathname.startsWith("/simular-compra")) return "simular-compra";
+  if (pathname.startsWith("/logs-compras")) return "logs-compras";
+  if (pathname.startsWith("/agregar")) return "agregar";
+  return "catalogo";
+}
+
+const API_URL = API_BASE_URL;
 
 function App() {
   const auth = useAuth();
@@ -21,8 +46,10 @@ function App() {
   const [loadingAdd, setLoadingAdd] = useState(false);
   const [actionMsg, setActionMsg] = useState<{ text: string; ok: boolean } | null>(null);
 
-  // Control de vistas (Catálogo / Agregar)
-  const [activeTab, setActiveTab] = useState<"catalogo" | "agregar">("catalogo");
+  // Control de vistas (Catálogo / Agregar / Compras)
+  const [activeTab, setActiveTab] = useState<View>(() =>
+    viewFromPath(window.location.pathname)
+  );
 
   // Estado del formulario de agregar libro
   const [newBook, setNewBook] = useState({
@@ -44,10 +71,27 @@ function App() {
     };
   }, [auth.user]);
 
-  const notify = (text: string, ok: boolean) => {
+  const notify = useCallback((text: string, ok: boolean) => {
     setActionMsg({ text, ok });
     setTimeout(() => setActionMsg(null), 4000);
-  };
+  }, []);
+
+  // Navegación simple sin dependencias: actualiza la URL y el estado de la vista.
+  const navigate = useCallback((view: View) => {
+    setActiveTab(view);
+    const path = VIEW_PATHS[view];
+    if (window.location.pathname !== path) {
+      window.history.pushState({ view }, "", path);
+    }
+  }, []);
+
+  useEffect(() => {
+    const handlePopState = () =>
+      setActiveTab(viewFromPath(window.location.pathname));
+
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, []);
 
   const fetchBooks = useCallback(async () => {
     setLoadingBooks(true);
@@ -76,7 +120,7 @@ function App() {
     } finally {
       setLoadingBooks(false);
     }
-  }, [authHeaders]);
+  }, [authHeaders, notify]);
 
   useEffect(() => {
     if (auth.isAuthenticated) fetchBooks();
@@ -196,7 +240,7 @@ function App() {
   if (auth.isLoading) {
     return (
       <div style={s.center}>
-        <div style={s.card}>
+        <div style={{ ...s.card, ...s.loginCard }}>
           <div style={s.spinner} />
           <p style={{ margin: 0, color: "#94a3b8" }}>Cargando sesión...</p>
         </div>
@@ -207,7 +251,7 @@ function App() {
   if (auth.error) {
     return (
       <div style={s.center}>
-        <div style={s.card}>
+        <div style={{ ...s.card, ...s.loginCard }}>
           <h3 style={{ color: "#f87171", margin: "0 0 8px" }}>Error de autenticación</h3>
           <p style={{ color: "#94a3b8", margin: "0 0 16px" }}>{auth.error.message}</p>
           <button onClick={() => auth.signinRedirect()} style={s.btnPrimary}>
@@ -248,19 +292,33 @@ function App() {
 
           <nav style={{ flex: 1, marginTop: 20 }}>
             <div
-              onClick={() => setActiveTab("catalogo")}
+              onClick={() => navigate("catalogo")}
               style={activeTab === "catalogo" ? s.navActive : s.navItem}
             >
               Catálogo
             </div>
             {canCreate && (
               <div
-                onClick={() => setActiveTab("agregar")}
+                onClick={() => navigate("agregar")}
                 style={activeTab === "agregar" ? s.navActive : s.navItem}
               >
                 Agregar libro
               </div>
             )}
+
+            <div style={s.navSection}>Compras</div>
+            <div
+              onClick={() => navigate("simular-compra")}
+              style={activeTab === "simular-compra" ? s.navActive : s.navItem}
+            >
+              Simular Compra
+            </div>
+            <div
+              onClick={() => navigate("logs-compras")}
+              style={activeTab === "logs-compras" ? s.navActive : s.navItem}
+            >
+              Logs DynamoDB
+            </div>
           </nav>
 
           <div style={s.sidebarFooter}>
@@ -283,15 +341,17 @@ function App() {
         <main style={s.main}>
           <header style={s.topbar}>
             <div>
-              <h1 style={s.pageTitle}>
-                {activeTab === "catalogo" ? "Catálogo de Libros" : "Nuevo Libro"}
-              </h1>
+              <h1 style={s.pageTitle}>{VIEW_TITLES[activeTab]}</h1>
               <p style={{ margin: "4px 0 0", color: "#64748b", fontSize: 13 }}>
-                {isAdmin
-                  ? "Acceso total: puede ver, agregar, editar y eliminar libros."
-                  : isColaborador
-                    ? "Puede ver y agregar libros."
-                    : "Solo lectura. Consulta el catálogo disponible."}
+                {activeTab === "simular-compra"
+                  ? "Envía una compra de prueba al tópico compras-topic a través del BFF."
+                  : activeTab === "logs-compras"
+                    ? "Consulta los registros almacenados en la tabla LogsCompras de DynamoDB."
+                    : isAdmin
+                      ? "Acceso total: puede ver, agregar, editar y eliminar libros."
+                      : isColaborador
+                        ? "Puede ver y agregar libros."
+                        : "Solo lectura. Consulta el catálogo disponible."}
               </p>
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
@@ -309,9 +369,11 @@ function App() {
                 {loadingReport ? "Generando..." : "Generar Informe"}
               </button>
 
-              <button onClick={fetchBooks} style={s.btnOutline} disabled={loadingBooks}>
-                {loadingBooks ? "Actualizando..." : "Actualizar"}
-              </button>
+              {activeTab === "catalogo" && (
+                <button onClick={fetchBooks} style={s.btnOutline} disabled={loadingBooks}>
+                  {loadingBooks ? "Actualizando..." : "Actualizar"}
+                </button>
+              )}
             </div>
           </header>
 
@@ -382,7 +444,7 @@ function App() {
 
           {/* Tab 2: Formulario Agregar Libro */}
           {activeTab === "agregar" && canCreate && (
-            <section style={{ ...s.card, maxWidth: 600 }}>
+            <section style={s.card}>
               <h2 style={{ fontSize: 18, margin: "0 0 16px", color: "#f8fafc" }}>
                 Registrar un Nuevo Libro
               </h2>
@@ -451,6 +513,29 @@ function App() {
             </section>
           )}
 
+          {activeTab === "agregar" && !canCreate && (
+            <section style={s.card}>
+              <p style={s.emptyState}>
+                No tienes permisos para agregar libros. Vuelve al catálogo para
+                continuar.
+              </p>
+            </section>
+          )}
+
+          {/* Tab 3: Simular Compra */}
+          {activeTab === "simular-compra" && (
+            <SimularCompra
+              authHeaders={authHeaders}
+              notify={notify}
+              defaultUser="cristopher"
+            />
+          )}
+
+          {/* Tab 4: Logs DynamoDB */}
+          {activeTab === "logs-compras" && (
+            <LogsCompras authHeaders={authHeaders} notify={notify} />
+          )}
+
           {/* Panel Admin */}
           {isAdmin && (
             <section style={{ ...s.card, ...s.adminCard }}>
@@ -469,7 +554,7 @@ function App() {
 
   return (
     <div style={s.center}>
-      <div style={s.card}>
+      <div style={{ ...s.card, ...s.loginCard }}>
         <div style={s.brandMark}>B</div>
         <h2 style={{ margin: "16px 0 6px", color: "#f1f5f9", fontSize: 22 }}>
           BiblioNexus
@@ -484,288 +569,5 @@ function App() {
     </div>
   );
 }
-
-// ──────────────────────────────────────────────
-// Estilos
-// ──────────────────────────────────────────────
-const s: { [k: string]: React.CSSProperties } = {
-  center: {
-    display: "flex",
-    justifyContent: "center",
-    alignItems: "center",
-    minHeight: "100vh",
-    background: "#0b1120",
-    color: "#e2e8f0",
-    fontFamily: "'Inter', system-ui, sans-serif",
-  },
-  shell: {
-    display: "flex",
-    minHeight: "100vh",
-    background: "#0b1120",
-    color: "#e2e8f0",
-    fontFamily: "'Inter', system-ui, sans-serif",
-  },
-  sidebar: {
-    width: 240,
-    flexShrink: 0,
-    background: "#0f172a",
-    borderRight: "1px solid rgba(148,163,184,.1)",
-    display: "flex",
-    flexDirection: "column",
-    padding: "24px 16px",
-  },
-  brand: {
-    display: "flex",
-    alignItems: "center",
-    gap: 12,
-    paddingBottom: 20,
-    borderBottom: "1px solid rgba(148,163,184,.1)",
-  },
-  brandMark: {
-    width: 40,
-    height: 40,
-    borderRadius: 10,
-    background: "linear-gradient(135deg,#6366f1,#8b5cf6)",
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "center",
-    fontSize: 18,
-    fontWeight: 800,
-    color: "#fff",
-    flexShrink: 0,
-  },
-  navItem: {
-    padding: "10px 12px",
-    borderRadius: 8,
-    color: "#64748b",
-    fontSize: 14,
-    marginBottom: 4,
-    cursor: "pointer",
-    transition: "0.2s",
-  },
-  navActive: {
-    padding: "10px 12px",
-    borderRadius: 8,
-    fontSize: 14,
-    fontWeight: 600,
-    color: "#fff",
-    background: "rgba(99,102,241,.18)",
-    border: "1px solid rgba(99,102,241,.35)",
-    marginBottom: 4,
-    cursor: "pointer",
-  },
-  sidebarFooter: {
-    display: "flex",
-    alignItems: "center",
-    gap: 10,
-    paddingTop: 16,
-    borderTop: "1px solid rgba(148,163,184,.1)",
-  },
-  avatar: {
-    width: 34,
-    height: 34,
-    borderRadius: "50%",
-    background: "linear-gradient(135deg,#6366f1,#8b5cf6)",
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "center",
-    fontWeight: 700,
-    color: "#fff",
-    flexShrink: 0,
-    fontSize: 14,
-  },
-  sidebarEmail: {
-    fontSize: 12,
-    fontWeight: 600,
-    whiteSpace: "nowrap",
-    overflow: "hidden",
-    textOverflow: "ellipsis",
-  },
-  iconBtn: {
-    background: "rgba(148,163,184,.1)",
-    border: "1px solid rgba(148,163,184,.15)",
-    color: "#94a3b8",
-    width: 30,
-    height: 30,
-    borderRadius: 7,
-    cursor: "pointer",
-    flexShrink: 0,
-    fontSize: 11,
-    fontWeight: 700,
-  },
-  main: {
-    flex: 1,
-    padding: "32px 36px",
-    maxWidth: 1100,
-    margin: "0 auto",
-    width: "100%",
-    boxSizing: "border-box",
-  },
-  topbar: {
-    display: "flex",
-    justifyContent: "space-between",
-    alignItems: "flex-start",
-    marginBottom: 24,
-    flexWrap: "wrap",
-    gap: 16,
-  },
-  pageTitle: { margin: 0, fontSize: 24, fontWeight: 700, color: "#f8fafc" },
-  card: {
-    background: "rgba(17,24,39,.85)",
-    border: "1px solid rgba(148,163,184,.12)",
-    borderRadius: 14,
-    padding: 24,
-    marginBottom: 20,
-  },
-  adminCard: {
-    background: "linear-gradient(135deg,rgba(239,68,68,.08),rgba(139,92,246,.08))",
-    border: "1px solid rgba(239,68,68,.3)",
-  },
-  spinner: {
-    width: 22,
-    height: 22,
-    border: "3px solid #334155",
-    borderTopColor: "#6366f1",
-    borderRadius: "50%",
-    marginBottom: 14,
-  },
-  roleBadge: {
-    padding: "5px 12px",
-    borderRadius: 999,
-    fontSize: 12,
-    fontWeight: 700,
-    background: "rgba(99,102,241,.18)",
-    border: "1px solid rgba(99,102,241,.4)",
-    color: "#c7d2fe",
-  },
-  copiesBadge: {
-    display: "inline-block",
-    padding: "2px 10px",
-    borderRadius: 999,
-    fontSize: 12,
-    fontWeight: 700,
-    background: "rgba(34,197,94,.12)",
-    border: "1px solid rgba(34,197,94,.3)",
-    color: "#4ade80",
-  },
-  copiesZero: {
-    background: "rgba(239,68,68,.1)",
-    border: "1px solid rgba(239,68,68,.3)",
-    color: "#f87171",
-  },
-  alert: {
-    padding: "12px 16px",
-    borderRadius: 10,
-    marginBottom: 16,
-    fontSize: 13,
-    fontWeight: 500,
-  },
-  alertOk: {
-    background: "rgba(34,197,94,.1)",
-    border: "1px solid rgba(34,197,94,.3)",
-    color: "#4ade80",
-  },
-  alertErr: {
-    background: "rgba(239,68,68,.1)",
-    border: "1px solid rgba(239,68,68,.3)",
-    color: "#f87171",
-  },
-  table: {
-    width: "100%",
-    borderCollapse: "collapse",
-    fontSize: 13,
-  },
-  th: {
-    textAlign: "left",
-    padding: "10px 14px",
-    color: "#64748b",
-    fontWeight: 600,
-    fontSize: 11,
-    letterSpacing: "0.06em",
-    textTransform: "uppercase",
-    borderBottom: "1px solid rgba(148,163,184,.12)",
-  },
-  td: {
-    padding: "12px 14px",
-    color: "#e2e8f0",
-    verticalAlign: "middle",
-  },
-  tdMono: {
-    fontFamily: "monospace",
-    fontSize: 12,
-    color: "#94a3b8",
-  },
-  trEven: { background: "transparent" },
-  trOdd: { background: "rgba(148,163,184,.03)" },
-  label: {
-    display: "block",
-    fontSize: 12,
-    fontWeight: 600,
-    color: "#94a3b8",
-    marginBottom: 6,
-  },
-  input: {
-    width: "100%",
-    padding: "10px 12px",
-    fontSize: 13,
-    borderRadius: 8,
-    border: "1px solid rgba(148,163,184,.2)",
-    background: "#0f172a",
-    color: "#f8fafc",
-    outline: "none",
-    boxSizing: "border-box",
-  },
-  btnPrimary: {
-    width: "100%",
-    padding: "10px 20px",
-    fontSize: 13,
-    fontWeight: 600,
-    color: "#fff",
-    background: "linear-gradient(135deg,#6366f1,#8b5cf6)",
-    border: "none",
-    borderRadius: 8,
-    cursor: "pointer",
-  },
-  btnOutline: {
-    padding: "8px 16px",
-    fontSize: 13,
-    fontWeight: 600,
-    color: "#94a3b8",
-    background: "transparent",
-    border: "1px solid rgba(148,163,184,.25)",
-    borderRadius: 8,
-    cursor: "pointer",
-  },
-  btnHealth: {
-    padding: "8px 16px",
-    fontSize: 13,
-    fontWeight: 600,
-    color: "#38bdf8",
-    background: "transparent",
-    border: "1px solid rgba(56,189,248,.4)",
-    borderRadius: 8,
-    cursor: "pointer",
-  },
-  btnReport: {
-    padding: "8px 16px",
-    fontSize: 13,
-    fontWeight: 600,
-    color: "#fff",
-    background: "linear-gradient(135deg, #10b981, #059669)",
-    border: "none",
-    borderRadius: 8,
-    cursor: "pointer",
-  },
-  btnDanger: {
-    padding: "6px 12px",
-    fontSize: 12,
-    fontWeight: 600,
-    cursor: "pointer",
-    background: "rgba(239,68,68,.1)",
-    border: "1px solid rgba(239,68,68,.35)",
-    color: "#f87171",
-    borderRadius: 7,
-  },
-};
 
 export default App;
